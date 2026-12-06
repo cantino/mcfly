@@ -58,21 +58,27 @@ fn handle_search(settings: &Settings) {
                 out.push_str("mode display\n");
             }
 
-            // Next, the desired commandline selected by the user.
+            // Next, the desired commandline selected by the user. Commands can span several lines,
+            // so newlines (and backslashes) are escaped to keep one request per line.
             out.push_str("commandline ");
-            out.push_str(&cmd);
+            out.push_str(&escape_selection(&cmd));
             out.push('\n');
 
             // Finally, any requests for deletion of commands from shell history, for cases where
             // shells need to handle this natively instead of through us editing HISTFILE/MCFLY_HISTFILE.
             for delete_request in result.delete_requests {
                 out.push_str("delete ");
-                out.push_str(&delete_request);
+                out.push_str(&escape_selection(&delete_request));
                 out.push('\n');
             }
 
             fs::write(path, &out)
                 .unwrap_or_else(|err| panic!("McFly error: unable to write to {path}: {err}"));
+        } else if cmd.contains('\n') {
+            // Typing the newlines would run the command a line at a time.
+            eprintln!(
+                "McFly: multi-line commands can't be typed into the terminal; use McFly's default shell integration instead of TIOCSTI."
+            );
         } else {
             fake_typer::use_tiocsti(&cmd);
 
@@ -81,6 +87,12 @@ fn handle_search(settings: &Settings) {
             }
         }
     }
+}
+
+/// Escapes a command for the selection output file: `\` becomes `\\` and a newline becomes `\n`.
+/// The shell integrations undo this.
+fn escape_selection(command: &str) -> String {
+    command.replace('\\', "\\\\").replace('\n', "\\n")
 }
 
 fn handle_train(settings: &Settings) {
@@ -133,5 +145,21 @@ fn main() {
             handle_dump(&settings);
         }
         Mode::Stats => handle_stats(&settings),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_selection;
+
+    #[test]
+    fn escape_selection_works() {
+        assert_eq!(escape_selection("ls"), "ls");
+        assert_eq!(escape_selection("a\nb"), "a\\nb");
+        assert_eq!(escape_selection("a\\nb"), "a\\\\nb");
+        assert_eq!(
+            escape_selection("cat <<EOF\ndelete me\nEOF"),
+            "cat <<EOF\\ndelete me\\nEOF"
+        );
     }
 }

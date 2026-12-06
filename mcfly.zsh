@@ -81,9 +81,13 @@
       echoti smkx
 
       # Interpret commandline/run requests from McFly
-      while read -r key val; do
-        if [[ "$key" = "mode" ]]; then local mode="$val"; fi
-        if [[ "$key" = "commandline" ]]; then local commandline="$val"; fi
+      # McFly escapes backslashes and newlines in the command, which (g::) undoes.
+      local mode="" commandline="" line
+      while IFS= read -r line || [[ -n $line ]]; do
+        case $line in
+          "mode "*) mode=${line#mode } ;;
+          "commandline "*) commandline=${(g::)${line#commandline }} ;;
+        esac
       done < "${mcfly_output}"
       command rm -f $mcfly_output
 

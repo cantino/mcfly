@@ -998,6 +998,8 @@ impl<'a> Interface<'a> {
         let mut match_indices = command.match_indices.iter().peekable();
 
         for (i, c) in command.cmd.char_indices() {
+            // Show multi-line commands on one row.
+            let c = if c == '\n' || c == '\r' { ' ' } else { c };
             match match_indices.peek() {
                 Some(&&j) if i == j => {
                     let _ = match_indices.next();

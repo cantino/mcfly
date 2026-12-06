@@ -45,6 +45,24 @@ if test "$__MCFLY_LOADED" != "loaded"
       eval $__MCFLY_CMD add --exit '$last_status' --old-dir '$__MCFLY_OLD_PWD' -- '$argv[1]'
     end
 
+    # McFly escapes backslashes (as \\) and newlines (as \n) in the commands it outputs.
+    # Undo that into $__mcfly_unescaped, building the string directly because command
+    # substitution would split it on the newlines.
+    function __mcfly_unescape -d 'Undo the escaping of a command output by McFly'
+      set -g __mcfly_unescaped ''
+      set -l first_chunk 1
+      for chunk in (string split -- '\\\\' "$argv[1]")
+        test $first_chunk -eq 1; or set __mcfly_unescaped "$__mcfly_unescaped"\\
+        set first_chunk 0
+        set -l first_piece 1
+        for piece in (string split -- '\n' "$chunk")
+          test $first_piece -eq 1; or set __mcfly_unescaped "$__mcfly_unescaped"\n
+          set first_piece 0
+          set __mcfly_unescaped "$__mcfly_unescaped$piece"
+        end
+      end
+    end
+
     # Set up key binding functions.
     function __mcfly-history-widget -d "Search command history with McFly"
       set tmpdir $TMPDIR
@@ -56,10 +74,18 @@ if test "$__MCFLY_LOADED" != "loaded"
 
       # Interpret commandline/run requests from McFly
       set -l mode; set -l commandline
-      while read key val
-        test "$key" = "mode"; and set mode "$val"
-        test "$key" = "commandline"; and set commandline "$val"
-        test "$key" = "delete"; and history delete --exact --case-sensitive "$val"
+      while read -l line
+        if string match -q 'mode *' -- "$line"
+          set mode (string sub -s 6 -- "$line")
+        else if string match -q 'commandline *' -- "$line"
+          set -l payload (string sub -s 13 -- "$line")
+          __mcfly_unescape "$payload"
+          set commandline "$__mcfly_unescaped"
+        else if string match -q 'delete *' -- "$line"
+          set -l payload (string sub -s 8 -- "$line")
+          __mcfly_unescape "$payload"
+          history delete --exact --case-sensitive "$__mcfly_unescaped"
+        end
       end < "$mcfly_output"
       rm -f $mcfly_output
 

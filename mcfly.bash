@@ -60,6 +60,12 @@ function mcfly_initialize {
       MCFLY_HISTORY=$(command mktemp "${TMPDIR:-/tmp}"/mcfly.XXXXXXXX)
       export MCFLY_HISTORY
       command tail -n100 "${MCFLY_HISTFILE}" >| "${MCFLY_HISTORY}"
+      # With timestamps on, McFly groups the lines between timestamps into one (multi-line)
+      # command. End the copied lines with a timestamp, so the copy is never mistaken for a
+      # command run in this session. Bash ignores a timestamp with no command after it.
+      if [[ -n ${HISTTIMEFORMAT-} ]]; then
+        printf '#%s\n' "${EPOCHSECONDS:-$(command date +%s)}" >> "${MCFLY_HISTORY}"
+      fi
     fi
 
     history -a "${MCFLY_HISTORY}" # Append history to $MCFLY_HISTORY.
@@ -98,7 +104,7 @@ function mcfly_initialize {
 
   function mcfly_search_with_tiocsti {
     local LAST_EXIT_CODE=$? IFS=$' \t\n'
-    echo "#mcfly: ${READLINE_LINE[*]}" >> "$MCFLY_HISTORY"
+    echo "#mcfly: ${READLINE_LINE//$'\n'/ }" >> "$MCFLY_HISTORY"
     READLINE_LINE=
     "$MCFLY_PATH" search
     return "$LAST_EXIT_CODE"
@@ -111,7 +117,7 @@ function mcfly_initialize {
     # Get a temp file name but don't create the file - mcfly will create the file for us.
     local MCFLY_OUTPUT
     MCFLY_OUTPUT=$(command mktemp --dry-run "${TMPDIR:-/tmp}"/mcfly.output.XXXXXXXX)
-    echo "#mcfly: ${READLINE_LINE[*]}" >> "$MCFLY_HISTORY"
+    echo "#mcfly: ${READLINE_LINE//$'\n'/ }" >> "$MCFLY_HISTORY"
     "$MCFLY_PATH" search -o "$MCFLY_OUTPUT"
     # If the file doesn't exist, nothing was selected from mcfly, exit without binding accept-line
     if [[ ! -f $MCFLY_OUTPUT ]]; then
@@ -119,14 +125,18 @@ function mcfly_initialize {
       return
     fi
     # Get the command and set the bash text to it, and move the cursor to the end of the line.
-    local MCFLY_COMMAND
-    MCFLY_COMMAND=$(command awk 'NR==2{$1=a; print substr($0, 2)}' "$MCFLY_OUTPUT")
+    # McFly escapes backslashes and newlines in the command, which printf %b undoes.
+    local MCFLY_COMMAND="" MCFLY_MODE="" MCFLY_LINE
+    while IFS= read -r MCFLY_LINE || [[ -n $MCFLY_LINE ]]; do
+      case $MCFLY_LINE in
+        "mode "*) MCFLY_MODE=${MCFLY_LINE#mode } ;;
+        "commandline "*) printf -v MCFLY_COMMAND '%b' "${MCFLY_LINE#commandline }" ;;
+      esac
+    done < "$MCFLY_OUTPUT"
     READLINE_LINE=$MCFLY_COMMAND
     READLINE_POINT=${#READLINE_LINE}
 
-    # Get the mode and bind the accept-line key if the mode is run.
-    local MCFLY_MODE
-    MCFLY_MODE=$(command awk 'NR==1{$1=a; print substr($0, 2)}' "$MCFLY_OUTPUT")
+    # Bind the accept-line key if the mode is run.
     if [[ $MCFLY_MODE == "run" ]]; then
       bind "\"$MCFLY_BASH_ACCEPT_LINE_KEYBINDING\":accept-line"
     else
