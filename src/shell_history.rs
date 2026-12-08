@@ -239,6 +239,17 @@ pub fn delete_lines(path: &Path, history_format: HistoryFormat, command: &str) {
         .unwrap_or_else(|_| panic!("McFly error: Unable to update {:?}", path));
 }
 
+/// Formats a history entry the way the shell would write it to its history file.
+///
+/// Bash writes a `#<seconds since epoch>` comment line before each command when
+/// `HISTTIMEFORMAT` is set, so we do the same to keep the file consistent.
+fn histfile_entry(command: &HistoryCommand, bash_timestamps: bool) -> String {
+    match command.format {
+        HistoryFormat::Bash if bash_timestamps => format!("#{}\n{}", command.when, command),
+        _ => command.to_string(),
+    }
+}
+
 pub fn append_history_entry(command: &HistoryCommand, path: &Path, debug: bool) {
     let mut file = OpenOptions::new()
         .append(true)
@@ -249,18 +260,47 @@ pub fn append_history_entry(command: &HistoryCommand, path: &Path, debug: bool) 
             )
         });
 
+    let entry = histfile_entry(command, env::var_os("HISTTIMEFORMAT").is_some());
+
     if debug {
-        println!("McFly: Appended to file '{:?}': {}", path, command);
+        println!("McFly: Appended to file '{:?}': {}", path, entry);
     }
 
-    if let Err(e) = writeln!(file, "{command}") {
+    if let Err(e) = writeln!(file, "{entry}") {
         eprintln!("Couldn't append to file '{}': {}", path.display(), e);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::has_leading_timestamp;
+    use super::{HistoryCommand, has_leading_timestamp, histfile_entry};
+    use crate::settings::HistoryFormat;
+
+    #[test]
+    fn histfile_entry_bash_without_histtimeformat() {
+        let command = HistoryCommand::new("ls -la", 1_700_000_000, HistoryFormat::Bash);
+        assert_eq!(histfile_entry(&command, false), "ls -la");
+    }
+
+    #[test]
+    fn histfile_entry_bash_with_histtimeformat() {
+        let command = HistoryCommand::new("ls -la", 1_700_000_000, HistoryFormat::Bash);
+        let entry = histfile_entry(&command, true);
+        assert_eq!(entry, "#1700000000\nls -la");
+        assert!(has_leading_timestamp(entry.lines().next().unwrap()));
+    }
+
+    #[test]
+    fn histfile_entry_zsh_ignores_histtimeformat() {
+        let command = HistoryCommand::new(
+            "ls -la",
+            1_700_000_000,
+            HistoryFormat::Zsh {
+                extended_history: false,
+            },
+        );
+        assert_eq!(histfile_entry(&command, true), "ls -la");
+    }
 
     #[test]
     fn has_leading_timestamp_works() {
