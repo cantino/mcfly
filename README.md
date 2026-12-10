@@ -435,6 +435,25 @@ powershell:
 $env:MCFLY_RESULTS_SORT="LAST_RUN"
  ```
 
+### Results filtering
+By default McFly searches the history of all directories. To start with results limited to the current directory instead, set `MCFLY_RESULTS_FILTER` (default: `GLOBAL`).
+Possible values `GLOBAL` and `CURRENT_DIRECTORY`. You can still toggle the filter while searching with `F3`.
+
+bash / zsh:
+```bash
+export MCFLY_RESULTS_FILTER=CURRENT_DIRECTORY
+```
+
+fish:
+```bash
+set -gx MCFLY_RESULTS_FILTER CURRENT_DIRECTORY
+```
+
+powershell:
+```powershell
+$env:MCFLY_RESULTS_FILTER="CURRENT_DIRECTORY"
+ ```
+
 ### Custom Prompt
 To change the prompt, set `MCFLY_PROMPT` (default: `$`).
 
