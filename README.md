@@ -506,7 +506,7 @@ Starting with Linux kernel version 6.2, some systems have disabled TIOCSTI (whic
 
 ## HISTTIMEFORMAT
 
-McFly currently doesn't parse or use `HISTTIMEFORMAT`.
+McFly doesn't parse `HISTTIMEFORMAT`. In Bash, if `HISTTIMEFORMAT` is set, McFly writes a `#<timestamp>` line before each command it appends to `$HISTFILE`, matching what Bash itself does.
 
 ## Possible Future Features
 
