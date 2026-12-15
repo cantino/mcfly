@@ -272,22 +272,8 @@ impl History {
         fuzzy: i16,
         result_sort: &ResultSort,
     ) -> Vec<Command> {
-        let (wildcard, match_function, cmd) = if Self::is_case_sensitive(cmd) {
-            // escape '*' with '[*]' and replace '%' with '*' for glob matching
-            ("*", "GLOB", cmd.replace("*", "[*]").replace("%", "*"))
-        } else {
-            ("%", "LIKE", cmd.to_string())
-        };
-
-        let mut like_query = wildcard.to_string();
-
-        if fuzzy > 0 {
-            like_query.push_str(&cmd.split("").collect::<Vec<&str>>().join(wildcard));
-        } else {
-            like_query.push_str(&cmd);
-        }
-
-        like_query += wildcard;
+        let case_sensitive = Self::is_case_sensitive(cmd);
+        let (match_function, like_query) = Self::build_match_query(cmd, fuzzy, case_sensitive);
 
         let order_by_column: &str = match &result_sort {
             ResultSort::LastRun => "last_run",
@@ -295,7 +281,7 @@ impl History {
         };
 
         let query: &str = &format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {} {}",
             "SELECT id, cmd, cmd_tpl, session_id, when_run, exit_code, selected, dir, rank,
                 age_factor, length_factor, exit_factor, recent_failure_factor,
                 selected_dir_factor, dir_factor, overlap_factor, immediate_overlap_factor,
@@ -303,8 +289,9 @@ impl History {
             FROM contextual_commands
             WHERE cmd",
             match_function,
-            "(:like)
-            ORDER BY",
+            "(:like)",
+            if case_sensitive { "" } else { "ESCAPE '\\'" },
+            "ORDER BY",
             order_by_column,
             "DESC LIMIT :limit"
         )[..];
@@ -321,7 +308,7 @@ impl History {
                         .get(1)
                         .unwrap_or_else(|err| panic!("McFly error: cmd to be readable ({err})"));
 
-                    let bounds = Self::calc_match_indices(&text, &cmd, fuzzy);
+                    let bounds = Self::calc_match_indices(&text, cmd, fuzzy);
 
                     Ok(Command {
                         id: row.get(0).unwrap_or_else(|err| {
@@ -448,6 +435,39 @@ impl History {
         }
 
         names
+    }
+
+    /// Build the SQL match function and pattern for a search string. Characters that are
+    /// pattern metacharacters in SQLite are escaped so they match literally, except `%`,
+    /// which stays a wildcard in both modes.
+    fn build_match_query(cmd: &str, fuzzy: i16, case_sensitive: bool) -> (&'static str, String) {
+        let (wildcard, match_function) = if case_sensitive {
+            ("*", "GLOB")
+        } else {
+            ("%", "LIKE")
+        };
+
+        let escape = |c: char| -> String {
+            match (case_sensitive, c) {
+                (true, '%') => "*".to_string(),
+                (true, '*' | '?' | '[') => format!("[{c}]"),
+                (false, '_' | '\\') => format!("\\{c}"),
+                _ => c.to_string(),
+            }
+        };
+
+        let mut query = wildcard.to_string();
+        for c in cmd.chars() {
+            query.push_str(&escape(c));
+            if fuzzy > 0 {
+                query.push_str(wildcard);
+            }
+        }
+        if fuzzy <= 0 {
+            query.push_str(wildcard);
+        }
+
+        (match_function, query)
     }
 
     /// Enable case sensitivity when input string contains uppercase
@@ -946,8 +966,49 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::is_ignored_command;
+    use super::{History, is_ignored_command};
     use regex::Regex;
+    use rusqlite::Connection;
+
+    fn matches(text: &str, search: &str, fuzzy: i16) -> bool {
+        let case_sensitive = History::is_case_sensitive(search);
+        let (function, pattern) = History::build_match_query(search, fuzzy, case_sensitive);
+        let escape = if case_sensitive { "" } else { "ESCAPE '\\'" };
+        Connection::open_in_memory()
+            .unwrap()
+            .query_row(
+                &format!("SELECT ?1 {function} ?2 {escape}"),
+                [text, &pattern],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn underscore_matches_literally_in_case_insensitive_search() {
+        for fuzzy in [0, 1] {
+            assert!(matches("ls _build", "_", fuzzy));
+            assert!(!matches("│   │", "_", fuzzy));
+            assert!(!matches("abc", "a_c", fuzzy));
+            assert!(matches("a_c", "a_c", fuzzy));
+        }
+    }
+
+    #[test]
+    fn backslash_matches_literally_in_case_insensitive_search() {
+        assert!(matches(r"echo a\b", r"a\b", 0));
+        assert!(!matches("echo ab", r"a\b", 0));
+    }
+
+    #[test]
+    fn glob_metacharacters_match_literally_in_case_sensitive_search() {
+        for fuzzy in [0, 1] {
+            assert!(matches("Foo a?b", "Foo a?b", fuzzy));
+            assert!(!matches("Foo axb", "Foo a?b", fuzzy));
+            assert!(matches("Foo [x]", "Foo [x]", fuzzy));
+            assert!(matches("Foo a*b", "Foo a*b", fuzzy));
+        }
+    }
 
     #[test]
     fn it_ignores_builtin_and_special_commands() {
