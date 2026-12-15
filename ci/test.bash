@@ -12,5 +12,7 @@ TARGET_TRIPLE=$2
 required_arg $CROSS 'CROSS'
 required_arg $TARGET_TRIPLE '<Target Triple>'
 
-$CROSS test --target $TARGET_TRIPLE
-$CROSS test --target $TARGET_TRIPLE --all-features
+# Integration tests may spawn the target binary through CARGO_BIN_EXE_*,
+# which cannot run when the target differs from the host architecture.
+$CROSS test --target $TARGET_TRIPLE --lib --bins
+$CROSS test --target $TARGET_TRIPLE --all-features --lib --bins
