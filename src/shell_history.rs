@@ -21,20 +21,28 @@ fn read_ignoring_utf_errors(path: &Path) -> String {
     String::from_utf8_lossy(&buffer).to_string()
 }
 
-// Zsh uses a meta char (0x83) to signify that the previous character should be ^ 32.
+// Zsh uses a meta char (0x83) to signify that the following character should be ^ 32.
+fn unmetafy(bytes: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(bytes.len());
+    let mut iter = bytes.iter();
+    while let Some(&byte) = iter.next() {
+        if byte == 0x83 {
+            // Like zsh, keep a meta char that has nothing after it.
+            result.push(iter.next().map_or(byte, |next| next ^ 32));
+        } else {
+            result.push(byte);
+        }
+    }
+    result
+}
+
 fn read_and_unmetafy(path: &Path) -> String {
     let mut f =
         File::open(path).unwrap_or_else(|_| panic!("McFly error: {:?} file not found", path));
     let mut buffer = Vec::new();
     f.read_to_end(&mut buffer)
         .unwrap_or_else(|_| panic!("McFly error: Unable to read from {:?}", path));
-    for index in (0..buffer.len()).rev() {
-        if buffer[index] == 0x83 {
-            buffer.remove(index);
-            buffer[index] ^= 32;
-        }
-    }
-    String::from_utf8_lossy(&buffer).to_string()
+    String::from_utf8_lossy(&unmetafy(&buffer)).to_string()
 }
 
 #[allow(clippy::if_same_then_else)]
@@ -260,7 +268,7 @@ pub fn append_history_entry(command: &HistoryCommand, path: &Path, debug: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::has_leading_timestamp;
+    use super::{has_leading_timestamp, unmetafy};
 
     #[test]
     fn has_leading_timestamp_works() {
@@ -272,5 +280,36 @@ mod tests {
         assert!(!has_leading_timestamp("# 1234567890"));
         assert!(!has_leading_timestamp("1234567890"));
         assert!(!has_leading_timestamp("hello 1234567890"));
+    }
+
+    #[test]
+    fn unmetafy_leaves_other_bytes_alone() {
+        let command = "echo caf\u{e9}".as_bytes();
+        assert_eq!(unmetafy(command), command);
+    }
+
+    #[test]
+    fn unmetafy_decodes_escaped_bytes() {
+        // U+4F60 is e4 bd a0 in UTF-8, and zsh writes the a0 as 83 80.
+        assert_eq!(
+            unmetafy(b"echo \xe4\xbd\x83\x80!"),
+            "echo \u{4f60}!".as_bytes()
+        );
+
+        // Zsh escapes NUL and everything from 0x83 to 0xa2.
+        let every_byte: Vec<u8> = (0..=255).collect();
+        let metafied: Vec<u8> = every_byte
+            .iter()
+            .flat_map(|&byte| match byte {
+                0 | 0x83..=0xa2 => vec![0x83, byte ^ 32],
+                _ => vec![byte],
+            })
+            .collect();
+        assert_eq!(unmetafy(&metafied), every_byte);
+    }
+
+    #[test]
+    fn unmetafy_keeps_a_trailing_meta_char() {
+        assert_eq!(unmetafy(b"echo \x83"), b"echo \x83");
     }
 }
