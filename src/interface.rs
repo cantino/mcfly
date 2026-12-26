@@ -53,43 +53,44 @@ pub enum MenuMode {
 }
 
 impl MenuMode {
-    fn text(&self, interface: &Interface) -> String {
-        let mut menu_text = String::from("McFly");
-        match *self {
-            MenuMode::Normal => match interface.settings.key_scheme {
-                KeyScheme::Emacs => menu_text.push_str(" | ESC - Exit | "),
-                KeyScheme::Vim => {
-                    if interface.in_vim_insert_mode {
-                        menu_text.push_str(" (Ins) | ESC - Cmd | ");
-                    } else {
-                        menu_text.push_str(" (Cmd) | ESC - Exit | ");
-                    }
-                }
-            },
-            MenuMode::ConfirmDelete => {
-                return String::from("Delete selected command from the history? (Y/N)");
-            }
+    fn text(&self, interface: &Interface, width: usize) -> String {
+        if *self == MenuMode::ConfirmDelete {
+            return String::from("Delete selected command from the history? (Y/N)");
         }
 
-        if interface.settings.disable_run_command {
-            menu_text.push_str("⏎, TAB - Edit | ");
+        let (title, esc) = match interface.settings.key_scheme {
+            KeyScheme::Emacs => ("McFly", "Exit"),
+            KeyScheme::Vim if interface.in_vim_insert_mode => ("McFly (Ins)", "Cmd"),
+            KeyScheme::Vim => ("McFly (Cmd)", "Exit"),
+        };
+        let (action, short_action) = if interface.settings.disable_run_command {
+            ("⏎, TAB - Edit", "⏎, TAB Edit")
         } else {
-            menu_text.push_str("⏎ - Run | TAB - Edit | ");
+            ("⏎ - Run | TAB - Edit", "⏎ Run | TAB Edit")
+        };
+        let sort = match interface.result_sort {
+            ResultSort::Rank => "Rank",
+            ResultSort::LastRun => "Time",
+        };
+        let (filter, short_filter) = match interface.result_filter {
+            ResultFilter::Global => ("All Directories", "All Dirs"),
+            ResultFilter::CurrentDirectory => ("This Directory", "This Dir"),
+        };
+
+        let full = format!(
+            "{title} | ESC - {esc} | {action} | F1 - {sort} Sort | F2 - Delete | F3 - {filter}"
+        );
+        if full.chars().count() <= width {
+            full
+        } else {
+            let mut compact = format!(
+                "{title} | ESC {esc} | {short_action} | F1 {sort} | F2 Delete | F3 {short_filter}"
+            );
+            if let Some((end, _)) = compact.char_indices().nth(width) {
+                compact.truncate(end);
+            }
+            compact
         }
-
-        match interface.result_sort {
-            ResultSort::Rank => menu_text.push_str("F1 - Rank Sort | "),
-            ResultSort::LastRun => menu_text.push_str("F1 - Time Sort | "),
-        }
-
-        menu_text.push_str("F2 - Delete | ");
-
-        match interface.result_filter {
-            ResultFilter::Global => menu_text.push_str("F3 - All Directories"),
-            ResultFilter::CurrentDirectory => menu_text.push_str("F3 - This Directory"),
-        }
-
-        menu_text
     }
 
     fn bg(&self, normal: Color) -> Color {
@@ -163,7 +164,7 @@ impl<'a> Interface<'a> {
 
     fn menubar<W: Write>(&self, screen: &mut W) {
         if !self.settings.disable_menu {
-            let (width, _height): (u16, u16) = terminal::size().unwrap();
+            let width = usize::from(terminal::size().unwrap().0.saturating_sub(1));
 
             queue!(
                 screen,
@@ -175,8 +176,7 @@ impl<'a> Interface<'a> {
                 cursor::MoveTo(1, self.info_line_index()),
                 Print(format!(
                     "{text:width$}",
-                    text = self.menu_mode.text(self),
-                    width = width as usize - 1
+                    text = self.menu_mode.text(self, width)
                 )),
                 SetBackgroundColor(Color::Reset)
             )
@@ -1098,3 +1098,37 @@ impl<'a> Interface<'a> {
 // Ctrl('q') | Ctrl('v') => quoted insert
 // Ctrl('y') => yank
 // Ctrl('_') => undo
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_fits_an_80_column_terminal() {
+        let history = History {
+            connection: rusqlite::Connection::open_in_memory().unwrap(),
+            network: Default::default(),
+        };
+        for key_scheme in [KeyScheme::Emacs, KeyScheme::Vim] {
+            let settings = Settings {
+                key_scheme,
+                ..Settings::default()
+            };
+            let mut ui = Interface::new(&settings, &history);
+            for insert in [true, false] {
+                ui.in_vim_insert_mode = insert;
+                for (filter, label) in [
+                    (ResultFilter::Global, "F3 All Dirs"),
+                    (ResultFilter::CurrentDirectory, "F3 This Dir"),
+                ] {
+                    ui.result_filter = filter;
+                    let bar = MenuMode::Normal.text(&ui, 79);
+                    assert!(bar.chars().count() <= 79, "{bar}");
+                    assert!(bar.ends_with(label), "{bar}");
+                    assert!(MenuMode::Normal.text(&ui, 120).contains("F1 - Rank Sort"));
+                    assert_eq!(MenuMode::Normal.text(&ui, 40).chars().count(), 40);
+                }
+            }
+        }
+    }
+}
