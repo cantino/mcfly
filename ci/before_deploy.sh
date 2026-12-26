@@ -25,6 +25,7 @@ main() {
     cp mcfly.bash $stage/
     cp mcfly.zsh $stage/
     cp mcfly.fish $stage/
+    cp README.md $stage/
 
     cd $stage
     tar czf $src/$CRATE_NAME-$TRAVIS_TAG-$TARGET.tar.gz *

@@ -74,7 +74,7 @@ jobs:
           command: build
           args: --release --target ${{ matrix.target }}
 
-      - run: tar -czvf ${{ env.BIN }}.tar.gz --directory=target/${{ matrix.target }}/release ${{ env.BIN }}
+      - run: tar -czvf ${{ env.BIN }}.tar.gz README.md -C target/${{ matrix.target }}/release ${{ env.BIN }}
       - uses: XAMPPRocky/create-release@v1.0.2
         id: create_release
         env:
@@ -123,7 +123,7 @@ jobs:
 
       - run: ci/set_rust_version.bash stable ${{ matrix.target }}
       - run: ci/build.bash /tmp/cross ${{ matrix.target }} RELEASE
-      - run: tar -czvf ${{ env.BIN }}.tar.gz --directory=target/${{ matrix.target }}/release ${{ env.BIN }}
+      - run: tar -czvf ${{ env.BIN }}.tar.gz README.md -C target/${{ matrix.target }}/release ${{ env.BIN }}
       - uses: XAMPPRocky/create-release@v1.0.2
         id: create_release
         env:
@@ -164,7 +164,7 @@ jobs:
         run: cargo.exe build --target ${{ matrix.target }} --release
 
       - name: Zip Binary
-        run: 7z a ${{ env.BIN }}.zip ./target/${{ matrix.target }}/release/${{ env.BIN }}.exe
+        run: 7z a ${{ env.BIN }}.zip ./target/${{ matrix.target }}/release/${{ env.BIN }}.exe README.md
 
       - uses: XAMPPRocky/create-release@v1.0.2
         id: create_release
