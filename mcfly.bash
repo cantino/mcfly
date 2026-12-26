@@ -62,6 +62,12 @@ function mcfly_initialize {
       command tail -n100 "${MCFLY_HISTFILE}" >| "${MCFLY_HISTORY}"
     fi
 
+    # Bash writes a timestamp line before each history entry when HISTTIMEFORMAT is set.
+    # Export it to mcfly so the entries it appends to $HISTFILE follow the same format.
+    if [[ ${HISTTIMEFORMAT+set} ]]; then
+      local -x HISTTIMEFORMAT="${HISTTIMEFORMAT}"
+    fi
+
     history -a "${MCFLY_HISTORY}" # Append history to $MCFLY_HISTORY.
     # Run mcfly with the saved code. It will:
     # * append commands to $HISTFILE, (~/.bash_history by default)
