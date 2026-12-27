@@ -8,16 +8,21 @@ $null = New-Module mcfly {
     }
 
     # Get history file and make a dummy file for psreadline (hopefully after it has loaded the real history file to its in memory history)
-    $env:HISTFILE = $null -eq $env:HISTFILE -or "" -eq $env:HISTFILE ? (Get-PSReadLineOption).HistorySavePath : $env:HISTFILE;
+    # Use MCFLY_HISTFILE rather than HISTFILE: HISTFILE belongs to other
+    # shells, and exporting it here would make child shells use (and
+    # truncate) the PowerShell history file, and vice versa.
+    if ([string]::IsNullOrEmpty($env:MCFLY_HISTFILE)) {
+        $env:MCFLY_HISTFILE = (Get-PSReadLineOption).HistorySavePath;
+    }
     $psreadline_dummy = New-TemporaryFile
     # Append history to dummy file for compatibility
-    Get-Content -Path $Env:HISTFILE | Out-File -FilePath $psreadline_dummy -Force
+    Get-Content -Path $env:MCFLY_HISTFILE | Out-File -FilePath $psreadline_dummy -Force
     Set-PSReadLineOption -HistorySavePath $psreadline_dummy.FullName
 
 
-    $fileExists = Test-Path -path $env:HISTFILE
+    $fileExists = Test-Path -path $env:MCFLY_HISTFILE
     if (-not $fileExists) {
-        Write-Host "McFly: ${env:HISTFILE} does not exist or is not readable. Please fix this or set HISTFILE to something else before using McFly.";
+        Write-Host "McFly: ${env:MCFLY_HISTFILE} does not exist or is not readable. Please fix this or set MCFLY_HISTFILE to something else before using McFly.";
         return 1;
     }
 
@@ -26,7 +31,7 @@ $null = New-Module mcfly {
     $env:MCFLY_SESSION_ID = $MCFLY_SESSION_ID
 
     $env:MCFLY_HISTORY = New-TemporaryFile
-    Get-Content $env:HISTFILE | Select-Object -Last 100 | Set-Content $env:MCFLY_HISTORY
+    Get-Content $env:MCFLY_HISTFILE | Select-Object -Last 100 | Set-Content $env:MCFLY_HISTORY
 
     <#
     .SYNOPSIS
@@ -83,7 +88,7 @@ $null = New-Module mcfly {
         )
         $ExitCode = $ExitCode ?? 0;
         $Command | Out-File -FilePath $env:MCFLY_HISTORY -Append
-        Start-Process -FilePath '::MCFLY::' -ArgumentList add, --exit, $ExitCode, --append-to-histfile, $env:HISTFILE -NoNewWindow | Write-Host
+        Start-Process -FilePath '::MCFLY::' -ArgumentList add, --exit, $ExitCode, --append-to-histfile, $env:MCFLY_HISTFILE -NoNewWindow | Write-Host
     }
 
     # We need to make sure we call out AddToHistoryHandler right after each command is called

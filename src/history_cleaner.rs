@@ -1,9 +1,8 @@
 use crate::history::History;
 use crate::settings::{HistoryFormat, Settings};
 use crate::shell_history;
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn clean(settings: &Settings, history: &History, command: &str) {
     // Clean up the database.
@@ -15,16 +14,8 @@ pub fn clean(settings: &Settings, history: &History, command: &str) {
             // directory.
             clean_temporary_files(&settings.mcfly_history, settings.history_format, command);
 
-            // Clean up HISTFILE/MCFLY_HISTFILE.
-            let histfile = PathBuf::from(
-                env::var("HISTFILE")
-                    .or_else(|_| env::var("MCFLY_HISTFILE"))
-                    .unwrap_or_else(|err| {
-                        panic!(
-                            "McFly error: Please ensure that HISTFILE/MCFLY_HISTFILE is set ({err})"
-                        )
-                    }),
-            );
+            // Clean up MCFLY_HISTFILE/HISTFILE.
+            let histfile = shell_history::history_file_path();
             shell_history::delete_lines(&histfile, settings.history_format, command);
         }
         // Fish integration does not use a MCFLY_HISTORY file because we can get the last command
