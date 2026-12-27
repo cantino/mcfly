@@ -325,6 +325,34 @@ powershell:
 $env:MCFLY_KEY_SCHEME="vim"
 ```
 
+### Cycle through results with Tab
+
+By default, Tab returns the selected command to the shell for editing. Set
+`MCFLY_TAB_CYCLES=TRUE` to keep the search open and move to the next result
+with Tab or the previous result with Shift+Tab. Both wrap around the list.
+This works with the Emacs and Vim key schemes.
+
+Enter still runs the selected command by default. To edit it first, also set
+`MCFLY_DISABLE_RUN_COMMAND=TRUE`.
+
+bash / zsh:
+```bash
+export MCFLY_TAB_CYCLES=TRUE
+export MCFLY_DISABLE_RUN_COMMAND=TRUE
+```
+
+fish:
+```fish
+set -gx MCFLY_TAB_CYCLES TRUE
+set -gx MCFLY_DISABLE_RUN_COMMAND TRUE
+```
+
+powershell:
+```powershell
+$env:MCFLY_TAB_CYCLES="TRUE"
+$env:MCFLY_DISABLE_RUN_COMMAND="TRUE"
+```
+
 ### Fuzzy Searching
 To enable fuzzy searching, set `MCFLY_FUZZY` to an integer. 0 is off; higher numbers weight toward shorter matches. Values in the 2-5 range get good results so far; try a few and [report what works best for you](https://github.com/cantino/mcfly/issues/183)!
 
