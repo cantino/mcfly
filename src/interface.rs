@@ -63,10 +63,14 @@ impl MenuMode {
             KeyScheme::Vim if interface.in_vim_insert_mode => ("McFly (Ins)", "Cmd"),
             KeyScheme::Vim => ("McFly (Cmd)", "Exit"),
         };
-        let (action, short_action) = if interface.settings.disable_run_command {
-            ("⏎, TAB - Edit", "⏎, TAB Edit")
-        } else {
-            ("⏎ - Run | TAB - Edit", "⏎ Run | TAB Edit")
+        let (action, short_action) = match (
+            interface.settings.tab_cycles,
+            interface.settings.disable_run_command,
+        ) {
+            (true, true) => ("⏎ - Edit | TAB - Next", "⏎ Edit | TAB Next"),
+            (true, false) => ("⏎ - Run | TAB - Next", "⏎ Run | TAB Next"),
+            (false, true) => ("⏎, TAB - Edit", "⏎, TAB Edit"),
+            (false, false) => ("⏎ - Run | TAB - Edit", "⏎ Run | TAB Edit"),
         };
         let sort = match interface.result_sort {
             ResultSort::Rank => "Rank",
@@ -401,6 +405,17 @@ impl<'a> Interface<'a> {
         self.menu_mode = MenuMode::Normal;
     }
 
+    fn request_delete(&mut self) {
+        if self.matches.is_empty() {
+            return;
+        }
+        if self.settings.delete_without_confirm {
+            self.delete_selection();
+        } else {
+            self.menu_mode = MenuMode::ConfirmDelete;
+        }
+    }
+
     fn delete_selection(&mut self) {
         if !self.matches.is_empty() {
             {
@@ -459,18 +474,7 @@ impl<'a> Interface<'a> {
 
             match self.menu_mode {
                 MenuMode::Normal => {
-                    let early_out = match self.settings.key_scheme {
-                        KeyScheme::Emacs => self.select_with_emacs_key_scheme(event),
-                        KeyScheme::Vim => {
-                            if let Event::Key(key_event) = event {
-                                self.select_with_vim_key_scheme(key_event)
-                            } else {
-                                false
-                            }
-                        }
-                    };
-
-                    if early_out {
+                    if self.handle_event(event) {
                         break;
                     }
                 }
@@ -520,24 +524,52 @@ impl<'a> Interface<'a> {
         terminal::disable_raw_mode().unwrap();
     }
 
-    fn select_with_emacs_key_scheme(&mut self, event: Event) -> bool {
-        match event {
-            Event::Key(event) => self.handle_emacs_keyevent(event),
-            Event::Paste(s) => {
+    fn handle_event(&mut self, event: Event) -> bool {
+        let key = match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => key,
+            Event::Paste(s) if matches!(self.settings.key_scheme, KeyScheme::Emacs) => {
                 for i in s.chars() {
                     self.input.insert(i);
                 }
                 self.refresh_matches(true);
+                return false;
+            }
+            _ => return false,
+        };
+
+        match key.code {
+            KeyCode::Tab | KeyCode::BackTab if self.settings.tab_cycles => {
+                let backwards =
+                    key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+                self.cycle_selection(backwards);
                 false
             }
-            _ => false,
+            KeyCode::Tab => {
+                self.run = false;
+                self.accept_selection();
+                true
+            }
+            _ => match self.settings.key_scheme {
+                KeyScheme::Emacs => self.handle_emacs_keyevent(key),
+                KeyScheme::Vim => self.select_with_vim_key_scheme(key),
+            },
         }
     }
 
-    fn handle_emacs_keyevent(&mut self, event: KeyEvent) -> bool {
-        if event.kind != KeyEventKind::Press {
-            return false;
+    // Follow result order regardless of which end of the screen holds the prompt.
+    fn cycle_selection(&mut self, backwards: bool) {
+        let count = self.matches.len();
+        if count == 0 {
+            return;
         }
+        self.selection = if backwards {
+            self.selection.checked_sub(1).unwrap_or(count - 1)
+        } else {
+            (self.selection + 1) % count
+        };
+    }
+
+    fn handle_emacs_keyevent(&mut self, event: KeyEvent) -> bool {
         match event {
             KeyEvent {
                 code: KeyCode::Enter | Char('\r' | '\n'),
@@ -549,14 +581,6 @@ impl<'a> Interface<'a> {
                 ..
             } => {
                 self.run = !self.settings.disable_run_command;
-                self.accept_selection();
-                return true;
-            }
-
-            KeyEvent {
-                code: KeyCode::Tab, ..
-            } => {
-                self.run = false;
                 self.accept_selection();
                 return true;
             }
@@ -693,15 +717,7 @@ impl<'a> Interface<'a> {
             KeyEvent {
                 code: KeyCode::F(2),
                 ..
-            } => {
-                if !self.matches.is_empty() {
-                    if self.settings.delete_without_confirm {
-                        self.delete_selection();
-                    } else {
-                        self.menu_mode = MenuMode::ConfirmDelete;
-                    }
-                }
-            }
+            } => self.request_delete(),
 
             KeyEvent {
                 code: KeyCode::F(3),
@@ -717,19 +733,8 @@ impl<'a> Interface<'a> {
     }
 
     fn select_with_vim_key_scheme(&mut self, event: KeyEvent) -> bool {
-        if event.kind != KeyEventKind::Press {
-            return false;
-        }
         if self.in_vim_insert_mode {
             match event {
-                KeyEvent {
-                    code: KeyCode::Tab, ..
-                } => {
-                    self.run = false;
-                    self.accept_selection();
-                    return true;
-                }
-
                 KeyEvent {
                     code: KeyCode::Enter,
                     ..
@@ -821,15 +826,7 @@ impl<'a> Interface<'a> {
                 KeyEvent {
                     code: KeyCode::F(2),
                     ..
-                } => {
-                    if !self.matches.is_empty() {
-                        if self.settings.delete_without_confirm {
-                            self.delete_selection();
-                        } else {
-                            self.menu_mode = MenuMode::ConfirmDelete;
-                        }
-                    }
-                }
+                } => self.request_delete(),
                 KeyEvent {
                     code: KeyCode::F(3),
                     ..
@@ -841,14 +838,6 @@ impl<'a> Interface<'a> {
             }
         } else {
             match event {
-                KeyEvent {
-                    code: KeyCode::Tab, ..
-                } => {
-                    self.run = false;
-                    self.accept_selection();
-                    return true;
-                }
-
                 KeyEvent {
                     code: KeyCode::Enter,
                     ..
@@ -957,15 +946,7 @@ impl<'a> Interface<'a> {
                 KeyEvent {
                     code: KeyCode::F(2),
                     ..
-                } => {
-                    if !self.matches.is_empty() {
-                        if self.settings.delete_without_confirm {
-                            self.delete_selection();
-                        } else {
-                            self.menu_mode = MenuMode::ConfirmDelete;
-                        }
-                    }
-                }
+                } => self.request_delete(),
                 KeyEvent {
                     code: KeyCode::F(3),
                     ..
@@ -1103,12 +1084,106 @@ impl<'a> Interface<'a> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn menu_fits_an_80_column_terminal() {
-        let history = History {
+    fn history() -> History {
+        History {
             connection: rusqlite::Connection::open_in_memory().unwrap(),
             network: Default::default(),
+        }
+    }
+
+    fn press(code: KeyCode) -> Event {
+        Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn tab_cycles_without_replacing_the_query() {
+        let history = history();
+        for (key_scheme, insert) in [
+            (KeyScheme::Emacs, false),
+            (KeyScheme::Vim, true),
+            (KeyScheme::Vim, false),
+        ] {
+            let settings = Settings {
+                key_scheme,
+                tab_cycles: true,
+                disable_run_command: true,
+                command: "git".into(),
+                ..Settings::default()
+            };
+            let mut ui = Interface::new(&settings, &history);
+            ui.in_vim_insert_mode = insert;
+            ui.matches = ["git log", "git diff", "git status"]
+                .map(|cmd| Command {
+                    cmd: cmd.into(),
+                    ..Command::default()
+                })
+                .into();
+
+            for (code, expected) in [(KeyCode::BackTab, 2), (KeyCode::Tab, 0), (KeyCode::Tab, 1)] {
+                assert!(!ui.handle_event(press(code)));
+                assert_eq!(ui.selection, expected);
+                assert_eq!(ui.input.command, "git");
+            }
+            // Some terminals report Shift+Tab as a modified Tab.
+            let mut shifted = KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT);
+            assert!(!ui.handle_event(Event::Key(shifted)));
+            assert_eq!(ui.selection, 0);
+            shifted.kind = KeyEventKind::Release;
+            assert!(!ui.handle_event(Event::Key(shifted)));
+            assert_eq!(ui.selection, 0);
+            assert!(!ui.handle_event(press(KeyCode::Tab)));
+
+            let menu = MenuMode::Normal.text(&ui, 79);
+            assert!(menu.contains("TAB Next"));
+            assert!(menu.ends_with("F3 All Dirs"));
+            assert!(!ui.handle_event(press(KeyCode::F(2))));
+            assert!(ui.menu_mode == MenuMode::ConfirmDelete);
+            ui.confirm(false);
+            assert!(ui.handle_event(press(KeyCode::Enter)));
+            assert_eq!(ui.input.command, "git diff");
+            assert!(!ui.run);
+        }
+    }
+
+    #[test]
+    fn tab_cycling_keeps_empty_and_single_result_searches_open() {
+        let history = history();
+        let settings = Settings {
+            tab_cycles: true,
+            ..Settings::default()
         };
+        let mut ui = Interface::new(&settings, &history);
+        assert!(!ui.handle_event(press(KeyCode::F(2))));
+        assert!(ui.menu_mode == MenuMode::Normal);
+        for count in 0..=1 {
+            ui.matches.resize(count, Command::default());
+            for code in [KeyCode::Tab, KeyCode::BackTab] {
+                assert!(!ui.handle_event(press(code)));
+                assert_eq!(ui.selection, 0);
+            }
+        }
+        assert!(ui.handle_event(press(KeyCode::Enter)));
+        assert!(ui.run);
+    }
+
+    #[test]
+    fn tab_still_edits_by_default() {
+        let history = history();
+        let settings = Settings::default();
+        let mut ui = Interface::new(&settings, &history);
+        ui.matches.push(Command {
+            cmd: "git diff".into(),
+            ..Command::default()
+        });
+        assert!(!ui.handle_event(press(KeyCode::BackTab)));
+        assert!(ui.handle_event(press(KeyCode::Tab)));
+        assert_eq!(ui.input.command, "git diff");
+        assert!(!ui.run);
+    }
+
+    #[test]
+    fn menu_fits_an_80_column_terminal() {
+        let history = history();
         for key_scheme in [KeyScheme::Emacs, KeyScheme::Vim] {
             let settings = Settings {
                 key_scheme,
