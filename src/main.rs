@@ -112,10 +112,7 @@ fn handle_stats(settings: &Settings) {
 fn main() -> ExitCode {
     let mut settings = Settings::parse_args();
 
-    // Shell initialization only prints a script; it does not use a config file.
-    if !matches!(settings.mode, Mode::Init)
-        && let Err(error) = settings.load_config()
-    {
+    if let Err(error) = settings.load_config() {
         eprintln!("McFly error: {error}");
         return ExitCode::FAILURE;
     }
