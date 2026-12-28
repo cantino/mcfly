@@ -57,12 +57,25 @@ fn init_bash_with_empty_home() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, include_bytes!("../mcfly.bash"));
+    // The OS may still provide a home directory (e.g. via passwd on Linux).
+    match output.status.code() {
+        Some(0) => {
+            assert_eq!(output.stdout, include_bytes!("../mcfly.bash"));
+            assert!(output.stderr.is_empty());
+        }
+        Some(1) => {
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                output.stderr,
+                b"McFly error: Could not determine your home directory.\n"
+            );
+        }
+        _ => panic!(
+            "Unexpected init exit status {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    }
 }
 
 #[test]
