@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mcfly::dumper::Dumper;
@@ -108,10 +109,16 @@ fn handle_stats(settings: &Settings) {
     println!("{stats}");
 }
 
-fn main() {
+fn main() -> ExitCode {
     let mut settings = Settings::parse_args();
 
-    settings.load_config();
+    // Shell initialization only prints a script; it does not use a config file.
+    if !matches!(settings.mode, Mode::Init)
+        && let Err(error) = settings.load_config()
+    {
+        eprintln!("McFly error: {error}");
+        return ExitCode::FAILURE;
+    }
 
     match settings.mode {
         Mode::Add => {
@@ -134,4 +141,6 @@ fn main() {
         }
         Mode::Stats => handle_stats(&settings),
     }
+
+    ExitCode::SUCCESS
 }

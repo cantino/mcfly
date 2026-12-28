@@ -50,6 +50,22 @@ fn mcfly_command() -> Command {
 }
 
 #[test]
+fn init_bash_with_empty_home() {
+    let output = mcfly_command()
+        .env("HOME", "")
+        .args(["init", "bash"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, include_bytes!("../mcfly.bash"));
+}
+
+#[test]
 fn add_records_history_with_non_utf8_pwd() {
     let command = "echo hello";
     let root = env::temp_dir().join(format!("mcfly-add-{:016x}", rand::random::<u64>()));

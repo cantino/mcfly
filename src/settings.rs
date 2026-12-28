@@ -511,14 +511,17 @@ impl Settings {
         settings
     }
 
-    pub fn load_config(&mut self) {
-        let config_path = Settings::mcfly_config_path();
+    pub fn load_config(&mut self) -> Result<(), &'static str> {
+        let dirs = Settings::mcfly_xdg_dir()?;
+        let config_path =
+            Settings::mcfly_base_path(dirs.data_dir().to_path_buf()).join("config.toml");
         if config_path.exists() {
             let config = config::File::from(config_path);
             if let Ok(config_map) = config.collect() {
                 self.merge_config(config_map);
             }
-        };
+        }
+        Ok(())
     }
 
     pub fn merge_config(&mut self, config_map: HashMap<String, Value>) {
@@ -675,7 +678,8 @@ impl Settings {
     // Use ~/.mcfly only if it already exists, otherwise create 'mcfly' folder in XDG_CACHE_DIR
     #[must_use]
     pub fn mcfly_training_cache_path() -> PathBuf {
-        let cache_dir = Settings::mcfly_xdg_dir().cache_dir().to_path_buf();
+        let dirs = Settings::mcfly_xdg_dir().expect("McFly requires a home directory");
+        let cache_dir = dirs.cache_dir().to_path_buf();
 
         Settings::mcfly_base_path(cache_dir).join(PathBuf::from("training-cache.v1.csv"))
     }
@@ -683,25 +687,18 @@ impl Settings {
     // Use ~/.mcfly only if it already exists, otherwise create 'mcfly' folder in XDG_DATA_DIR
     #[must_use]
     pub fn mcfly_db_path() -> PathBuf {
-        let data_dir = Settings::mcfly_xdg_dir().data_dir().to_path_buf();
+        let dirs = Settings::mcfly_xdg_dir().expect("McFly requires a home directory");
+        let data_dir = dirs.data_dir().to_path_buf();
         if data_dir.exists() {
             return Settings::mcfly_base_path(data_dir).join(PathBuf::from("history.db"));
         };
 
-        let data_local_dir = Settings::mcfly_xdg_dir().data_local_dir().to_path_buf();
+        let data_local_dir = dirs.data_local_dir().to_path_buf();
         Settings::mcfly_base_path(data_local_dir).join(PathBuf::from("history.db"))
     }
 
-    // Use ~/.mcfly only if it already exists, otherwise create 'mcfly' folder in XDG_DATA_DIR
-    #[must_use]
-    pub fn mcfly_config_path() -> PathBuf {
-        let data_dir = Settings::mcfly_xdg_dir().data_dir().to_path_buf();
-
-        Settings::mcfly_base_path(data_dir).join(PathBuf::from("config.toml"))
-    }
-
-    fn mcfly_xdg_dir() -> ProjectDirs {
-        ProjectDirs::from("", "", "McFly").unwrap()
+    fn mcfly_xdg_dir() -> Result<ProjectDirs, &'static str> {
+        ProjectDirs::from("", "", "McFly").ok_or("Could not determine your home directory.")
     }
 
     fn mcfly_base_path(base_dir: PathBuf) -> PathBuf {
@@ -709,10 +706,7 @@ impl Settings {
     }
 
     fn mcfly_dir_in_home() -> Option<PathBuf> {
-        let user_dirs_file = UserDirs::new()
-            .unwrap()
-            .home_dir()
-            .join(PathBuf::from(".mcfly"));
+        let user_dirs_file = UserDirs::new()?.home_dir().join(".mcfly");
 
         user_dirs_file.exists().then_some(user_dirs_file)
     }
