@@ -5,9 +5,9 @@
   [[ -o interactive ]] || return 0
 
   # Setup MCFLY_HISTFILE and make sure it exists.
-  export MCFLY_HISTFILE="${MCFLY_HISTFILE:-${HISTFILE:-$HOME/.zsh_history}}"
+  export MCFLY_HISTFILE="${HISTFILE:-$HOME/.zsh_history}"
   if [[ ! -r "${MCFLY_HISTFILE}" ]]; then
-    echo "McFly: ${MCFLY_HISTFILE} does not exist or is not readable. Please fix this or set MCFLY_HISTFILE to something else before using McFly."
+    echo "McFly: ${MCFLY_HISTFILE} does not exist or is not readable. Please fix this or set HISTFILE to something else before using McFly."
     return 1
   fi
 

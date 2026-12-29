@@ -10,10 +10,15 @@ $null = New-Module mcfly {
     # Get history file and make a dummy file for psreadline (hopefully after it has loaded the real history file to its in memory history)
     # Use MCFLY_HISTFILE rather than HISTFILE: HISTFILE belongs to other
     # shells, and exporting it here would make child shells use (and
-    # truncate) the PowerShell history file, and vice versa.
-    if ([string]::IsNullOrEmpty($env:MCFLY_HISTFILE)) {
-        $env:MCFLY_HISTFILE = (Get-PSReadLineOption).HistorySavePath;
+    # truncate) the PowerShell history file, and vice versa. Likewise, an
+    # inherited MCFLY_HISTFILE may belong to a parent shell, so seed it from
+    # PowerShell's own HistorySavePath. The non-exported global keeps the
+    # real path across profile reloads, after HistorySavePath below is
+    # pointed at a temporary file; child shells don't see it.
+    if ([string]::IsNullOrEmpty($global:__MCFLY_HISTFILE)) {
+        $global:__MCFLY_HISTFILE = (Get-PSReadLineOption).HistorySavePath;
     }
+    $env:MCFLY_HISTFILE = $global:__MCFLY_HISTFILE;
     $psreadline_dummy = New-TemporaryFile
     # Append history to dummy file for compatibility
     Get-Content -Path $env:MCFLY_HISTFILE | Out-File -FilePath $psreadline_dummy -Force
@@ -22,7 +27,7 @@ $null = New-Module mcfly {
 
     $fileExists = Test-Path -path $env:MCFLY_HISTFILE
     if (-not $fileExists) {
-        Write-Host "McFly: ${env:MCFLY_HISTFILE} does not exist or is not readable. Please fix this or set MCFLY_HISTFILE to something else before using McFly.";
+        Write-Host "McFly: ${env:MCFLY_HISTFILE} does not exist or is not readable. Please fix this or point Set-PSReadLineOption -HistorySavePath at something else before using McFly.";
         return 1;
     }
 
