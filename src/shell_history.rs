@@ -231,6 +231,11 @@ pub fn delete_last_history_entry_if_search(
 }
 
 pub fn delete_lines(path: &Path, history_format: HistoryFormat, command: &str) {
+    if let HistoryFormat::Zsh { .. } = history_format {
+        delete_zsh_lines(path, command);
+        return;
+    }
+
     let commands = full_history(path, history_format);
 
     let zsh_timestamp_and_duration_regex = Regex::new(r"^: [0-9]+:[0-9]+;").unwrap();
@@ -244,6 +249,25 @@ pub fn delete_lines(path: &Path, history_format: HistoryFormat, command: &str) {
         .collect::<Vec<String>>();
 
     fs::write(path, lines.join("\n"))
+        .unwrap_or_else(|_| panic!("McFly error: Unable to update {:?}", path));
+}
+
+// Decode lines only to compare them, so that all other lines stay exactly as zsh wrote them.
+fn delete_zsh_lines(path: &Path, command: &str) {
+    let contents =
+        fs::read(path).unwrap_or_else(|_| panic!("McFly error: Unable to read from {:?}", path));
+
+    let zsh_timestamp_and_duration_regex = Regex::new(r"^: [0-9]+:[0-9]+;").unwrap();
+
+    let lines = contents
+        .split(|&byte| byte == b'\n')
+        .filter(|line| {
+            let line = String::from_utf8_lossy(&unmetafy(line)).to_string();
+            !command.eq(&zsh_timestamp_and_duration_regex.replace(&line, ""))
+        })
+        .collect::<Vec<&[u8]>>();
+
+    fs::write(path, lines.join(&b'\n'))
         .unwrap_or_else(|_| panic!("McFly error: Unable to update {:?}", path));
 }
 
@@ -268,7 +292,19 @@ pub fn append_history_entry(command: &HistoryCommand, path: &Path, debug: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::{has_leading_timestamp, unmetafy};
+    use super::{delete_lines, has_leading_timestamp, unmetafy};
+    use crate::settings::HistoryFormat;
+    use std::env;
+    use std::fs;
+
+    fn delete_from_zsh_history(contents: &[u8], extended_history: bool, command: &str) -> Vec<u8> {
+        let path = env::temp_dir().join(format!("mcfly-history-{:016x}", rand::random::<u64>()));
+        fs::write(&path, contents).unwrap();
+        delete_lines(&path, HistoryFormat::Zsh { extended_history }, command);
+        let result = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        result
+    }
 
     #[test]
     fn has_leading_timestamp_works() {
@@ -311,5 +347,30 @@ mod tests {
     #[test]
     fn unmetafy_keeps_a_trailing_meta_char() {
         assert_eq!(unmetafy(b"echo \x83"), b"echo \x83");
+    }
+
+    #[test]
+    fn delete_lines_keeps_other_zsh_entries_unchanged() {
+        // U+0443 is d1 83 in UTF-8, and zsh writes the 83 as 83 a3.
+        assert_eq!(
+            delete_from_zsh_history(b"echo \xd1\x83\xa3\nls\npwd\n", false, "ls"),
+            b"echo \xd1\x83\xa3\npwd\n"
+        );
+        assert_eq!(
+            delete_from_zsh_history(
+                b": 1700000000:3;echo \xd1\x83\xa3\n: 1700000005:0;ls\n",
+                true,
+                "ls"
+            ),
+            b": 1700000000:3;echo \xd1\x83\xa3\n"
+        );
+    }
+
+    #[test]
+    fn delete_lines_finds_encoded_zsh_command() {
+        assert_eq!(
+            delete_from_zsh_history(b"echo \xd1\x83\xa3\nls\n", false, "echo \u{443}"),
+            b"ls\n"
+        );
     }
 }
