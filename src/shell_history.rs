@@ -62,19 +62,28 @@ fn has_leading_timestamp(line: &str) -> bool {
     matched_chars == 11
 }
 
+fn select_histfile_path(
+    mcfly_histfile: Option<String>,
+    histfile: Option<String>,
+) -> Option<PathBuf> {
+    // MCFLY_HISTFILE is set by the shell integration for the current shell, so
+    // it takes precedence over HISTFILE, which may have been exported by (and
+    // point at the history of) a different shell. HISTFILE remains a fallback
+    // for setups that do not go through the shell integration.
+    mcfly_histfile
+        .filter(|path| !path.is_empty())
+        .or_else(|| histfile.filter(|path| !path.is_empty()))
+        .map(PathBuf::from)
+}
+
 #[must_use]
 pub fn history_file_path() -> PathBuf {
-    let path = PathBuf::from(
-        env::var("HISTFILE")
-            .or_else(|_| env::var("MCFLY_HISTFILE"))
-            .unwrap_or_else(|err| {
-                panic!(
-            "McFly error: Please ensure HISTFILE or MCFLY_HISTFILE is set for your shell ({err})"
-        )
-            }),
-    );
+    let path = select_histfile_path(env::var("MCFLY_HISTFILE").ok(), env::var("HISTFILE").ok())
+        .unwrap_or_else(|| {
+            panic!("McFly error: Please ensure MCFLY_HISTFILE or HISTFILE is set for your shell")
+        });
     fs::canonicalize(path).unwrap_or_else(|err| {
-        panic!("McFly error: The contents of $HISTFILE/$MCFLY_HISTFILE appears invalid ({err})")
+        panic!("McFly error: The contents of $MCFLY_HISTFILE/$HISTFILE appears invalid ({err})")
     })
 }
 
@@ -292,10 +301,11 @@ pub fn append_history_entry(command: &HistoryCommand, path: &Path, debug: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_lines, has_leading_timestamp, unmetafy};
+    use super::{delete_lines, has_leading_timestamp, select_histfile_path, unmetafy};
     use crate::settings::HistoryFormat;
     use std::env;
     use std::fs;
+    use std::path::PathBuf;
 
     fn delete_from_zsh_history(contents: &[u8], extended_history: bool, command: &str) -> Vec<u8> {
         let path = env::temp_dir().join(format!("mcfly-history-{:016x}", rand::random::<u64>()));
@@ -304,6 +314,37 @@ mod tests {
         let result = fs::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
         result
+    }
+
+    #[test]
+    fn select_histfile_path_prefers_mcfly_histfile() {
+        assert_eq!(
+            select_histfile_path(
+                Some("/home/user/.bash_history".to_string()),
+                Some("/home/user/.zsh_history".to_string()),
+            ),
+            Some(PathBuf::from("/home/user/.bash_history"))
+        );
+    }
+
+    #[test]
+    fn select_histfile_path_falls_back_to_histfile() {
+        assert_eq!(
+            select_histfile_path(None, Some("/home/user/.bash_history".to_string())),
+            Some(PathBuf::from("/home/user/.bash_history"))
+        );
+        assert_eq!(
+            select_histfile_path(
+                Some(String::new()),
+                Some("/home/user/.bash_history".to_string()),
+            ),
+            Some(PathBuf::from("/home/user/.bash_history"))
+        );
+        assert_eq!(select_histfile_path(None, None), None);
+        assert_eq!(
+            select_histfile_path(Some(String::new()), Some(String::new())),
+            None
+        );
     }
 
     #[test]
