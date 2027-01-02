@@ -638,7 +638,7 @@ impl History {
                   COUNT(*) / :max_occurrences AS occurrences_factor
 
                   FROM commands c
-                  WHERE id > :min_id AND when_run > :start_time AND when_run < :end_time AND (:dir_filter_off OR dir LIKE :directory)
+                  WHERE id > :min_id AND when_run > :start_time AND when_run < :end_time AND (:dir_filter_off OR dir = :directory COLLATE NOCASE)
                   GROUP BY cmd
                   ORDER BY id DESC;",
             named_params! {
@@ -968,7 +968,9 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::{History, is_ignored_command};
+    use super::{History, db_extensions, is_ignored_command};
+    use crate::network::Network;
+    use crate::settings::{ResultFilter, ResultSort};
     use regex::Regex;
     use rusqlite::Connection;
 
@@ -1010,6 +1012,50 @@ mod tests {
             assert!(matches("Foo [x]", "Foo [x]", fuzzy));
             assert!(matches("Foo a*b", "Foo a*b", fuzzy));
         }
+    }
+
+    #[test]
+    fn current_directory_filter_matches_the_path_literally() {
+        let connection = Connection::open_in_memory().unwrap();
+        db_extensions::add_db_functions(&connection);
+        connection
+            .execute_batch(
+                "CREATE TABLE commands(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, cmd TEXT NOT NULL, cmd_tpl TEXT,
+                    session_id TEXT NOT NULL, when_run INTEGER NOT NULL,
+                    exit_code INTEGER NOT NULL, selected INTEGER NOT NULL,
+                    dir TEXT, old_dir TEXT
+                );
+                CREATE TABLE selected_commands(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, cmd TEXT NOT NULL,
+                    session_id TEXT NOT NULL, dir TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+        let history = History {
+            connection,
+            network: Network::default(),
+        };
+        for (when, dir) in ["/w/a_b%", "/w/axb%", "/w/a_bcd", "/w/a_b%/sub", "/w/A_B%"]
+            .into_iter()
+            .enumerate()
+        {
+            let when = Some(when as i64 + 1);
+            history.add(&format!("echo {dir}"), "test", dir, &when, Some(0), &None);
+        }
+
+        let filter = ResultFilter::CurrentDirectory;
+        history.build_cache_table("/w/a_b%", &filter, &None, None, None, None, None);
+        let mut found: Vec<String> = history
+            .find_matches("", 10, 0, &ResultSort::LastRun)
+            .into_iter()
+            .map(|command| command.cmd)
+            .collect();
+        found.sort();
+
+        // Case is ignored so that the filter still works when a directory on a
+        // case-insensitive filesystem is entered with different capitalization.
+        assert_eq!(found, ["echo /w/A_B%", "echo /w/a_b%"]);
     }
 
     #[test]
