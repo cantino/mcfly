@@ -137,3 +137,67 @@ fn add_records_history_with_non_utf8_pwd() {
         root.0.join("working-dir-\u{fffd}").to_string_lossy()
     );
 }
+
+#[test]
+fn move_only_updates_the_renamed_directory() {
+    let root = env::temp_dir().join(format!("mcfly-move-{:016x}", rand::random::<u64>()));
+    fs::create_dir(&root).unwrap();
+    let root = TestDirectory(root);
+    let data_dir = root.0.join(".mcfly");
+    fs::create_dir(&data_dir).unwrap();
+    let history = root.0.join("bash_history");
+    fs::write(&history, "").unwrap();
+
+    let run = |args: &[&str]| {
+        let output = mcfly_command()
+            .current_dir(&root.0)
+            .env("HOME", &root.0)
+            .env("PWD", &root.0)
+            .env("HISTFILE", &history)
+            .env("MCFLY_HISTORY", &history)
+            .env("MCFLY_SESSION_ID", "test")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    // The paths don't need to exist: `mcfly move` only updates the database.
+    let cases = [
+        ("/w/a_b%é", "/w/new"),
+        ("/w/a_b%é/sub/dir", "/w/new/sub/dir"),
+        // `_` and `%` are not wildcards.
+        ("/w/axb%é/sub", "/w/axb%é/sub"),
+        ("/w/a_bcdé/sub", "/w/a_bcdé/sub"),
+        // Paths are case-sensitive.
+        ("/w/A_b%é/sub", "/w/A_b%é/sub"),
+        // A shared name prefix is not a parent directory.
+        ("/w/a_b%éc/sub", "/w/a_b%éc/sub"),
+    ];
+    for (index, (dir, _)) in cases.iter().enumerate() {
+        let command = format!("echo {index}");
+        run(&["add", "--exit", "0", "-d", dir, "-o", dir, &command]);
+    }
+
+    run(&["move", "/w/a_b%é", "/w/new"]);
+
+    let db = Connection::open(data_dir.join("history.db")).unwrap();
+    for (index, (dir, expected)) in cases.iter().enumerate() {
+        let recorded: (String, String) = db
+            .query_row(
+                "SELECT dir, old_dir FROM commands WHERE cmd = ?1",
+                [format!("echo {index}")],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            recorded,
+            (expected.to_string(), expected.to_string()),
+            "for {dir}"
+        );
+    }
+}

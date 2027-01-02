@@ -764,19 +764,21 @@ impl History {
         let normalized_new_path = path_update_helpers::normalize_path(new_path);
 
         if normalized_old_path.len() > 1 && normalized_new_path.len() > 1 {
-            let like_query = normalized_old_path.to_string() + "/%";
+            // Compare prefixes exactly rather than with LIKE, which treats `_` and `%` in the
+            // path as wildcards and ignores ASCII case, so it can match unrelated directories.
+            let subdir_prefix = normalized_old_path.to_string() + "/";
 
             let mut dir_update_statement = self.connection.prepare(
-                "UPDATE commands SET dir = :new_dir || SUBSTR(dir, :length) WHERE dir = :exact OR dir LIKE (:like)"
+                "UPDATE commands SET dir = :new_dir || SUBSTR(dir, :length) WHERE dir = :exact OR SUBSTR(dir, 1, LENGTH(:subdir_prefix)) = :subdir_prefix"
             ).unwrap();
 
             let mut old_dir_update_statement = self.connection.prepare(
-                "UPDATE commands SET old_dir = :new_dir || SUBSTR(old_dir, :length) WHERE old_dir = :exact OR old_dir LIKE (:like)"
+                "UPDATE commands SET old_dir = :new_dir || SUBSTR(old_dir, :length) WHERE old_dir = :exact OR SUBSTR(old_dir, 1, LENGTH(:subdir_prefix)) = :subdir_prefix"
             ).unwrap();
 
             let affected = dir_update_statement
                 .execute(named_params! {
-                       ":like": &like_query,
+                       ":subdir_prefix": &subdir_prefix,
                        ":exact": &normalized_old_path,
                        ":new_dir": &normalized_new_path,
                        ":length": &(normalized_old_path.chars().count() as u32 + 1),
@@ -785,7 +787,7 @@ impl History {
 
             old_dir_update_statement
                 .execute(named_params! {
-                    ":like": &like_query,
+                    ":subdir_prefix": &subdir_prefix,
                     ":exact": &normalized_old_path,
                     ":new_dir": &normalized_new_path,
                     ":length": &(normalized_old_path.chars().count() as u32 + 1),
