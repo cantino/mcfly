@@ -353,6 +353,36 @@ $env:MCFLY_TAB_CYCLES="TRUE"
 $env:MCFLY_DISABLE_RUN_COMMAND="TRUE"
 ```
 
+### Custom keyboard shortcuts
+
+To change the delete or edit shortcut, set `MCFLY_DELETE_KEY` (default: `F2`) or
+`MCFLY_EDIT_KEY` (default: `TAB`). Key names are case-insensitive and support
+`ctrl`, `alt` / `meta`, and `shift` modifiers separated by `-` or `+` (for
+example: `ctrl-d`, `alt-e`, `shift-f2`, `f4`). Invalid values print an error
+and fall back to the default shortcut; empty values use the default.
+
+When `MCFLY_TAB_CYCLES=TRUE` and `MCFLY_EDIT_KEY` is customized, `TAB` and
+`Shift+TAB` continue cycling through results while `MCFLY_EDIT_KEY` returns the
+selected command for editing.
+
+bash / zsh:
+```bash
+export MCFLY_DELETE_KEY="ctrl-d"
+export MCFLY_EDIT_KEY="f4"
+```
+
+fish:
+```fish
+set -gx MCFLY_DELETE_KEY "ctrl-d"
+set -gx MCFLY_EDIT_KEY "f4"
+```
+
+powershell:
+```powershell
+$env:MCFLY_DELETE_KEY="ctrl-d"
+$env:MCFLY_EDIT_KEY="f4"
+```
+
 ### Fuzzy Searching
 To enable fuzzy searching, set `MCFLY_FUZZY` to an integer. 0 is off; higher numbers weight toward shorter matches. Values in the 2-5 range get good results so far; try a few and [report what works best for you](https://github.com/cantino/mcfly/issues/183)!
 

@@ -4,7 +4,7 @@ use crate::history::History;
 use crate::fixed_length_grapheme_string::FixedLengthGraphemeString;
 use crate::history::Command;
 use crate::history_cleaner;
-use crate::settings::{InterfaceView, KeyScheme, ResultFilter};
+use crate::settings::{InterfaceView, KeyBinding, KeyScheme, ResultFilter};
 use crate::settings::{ResultSort, Settings};
 use chrono::{Duration, TimeZone, Utc};
 use crossterm::event::KeyCode::Char;
@@ -67,14 +67,37 @@ impl MenuMode {
             KeyScheme::Vim if interface.in_vim_insert_mode => ("McFly (Ins)", "Cmd"),
             KeyScheme::Vim => ("McFly (Cmd)", "Exit"),
         };
+        let edit_key = interface.settings.edit_key;
+        let delete_key = interface.settings.delete_key;
         let (action, short_action) = match (
             interface.settings.tab_cycles,
             interface.settings.disable_run_command,
+            edit_key == KeyBinding::default_edit(),
         ) {
-            (true, true) => ("⏎ - Edit | TAB - Next", "⏎ Edit | TAB Next"),
-            (true, false) => ("⏎ - Run | TAB - Next", "⏎ Run | TAB Next"),
-            (false, true) => ("⏎, TAB - Edit", "⏎, TAB Edit"),
-            (false, false) => ("⏎ - Run | TAB - Edit", "⏎ Run | TAB Edit"),
+            (true, true, true) => (
+                String::from("⏎ - Edit | TAB - Next"),
+                String::from("⏎ Edit | TAB Next"),
+            ),
+            (true, false, true) => (
+                String::from("⏎ - Run | TAB - Next"),
+                String::from("⏎ Run | TAB Next"),
+            ),
+            (true, true, false) => (
+                format!("⏎, {edit_key} - Edit | TAB - Next"),
+                format!("⏎, {edit_key} Edit | TAB Next"),
+            ),
+            (true, false, false) => (
+                format!("⏎ - Run | {edit_key} - Edit | TAB - Next"),
+                format!("⏎ Run | {edit_key} Edit | TAB Next"),
+            ),
+            (false, true, _) => (
+                format!("⏎, {edit_key} - Edit"),
+                format!("⏎, {edit_key} Edit"),
+            ),
+            (false, false, _) => (
+                format!("⏎ - Run | {edit_key} - Edit"),
+                format!("⏎ Run | {edit_key} Edit"),
+            ),
         };
         let sort = match interface.result_sort {
             ResultSort::Rank => "Rank",
@@ -86,13 +109,13 @@ impl MenuMode {
         };
 
         let full = format!(
-            "{title} | ESC - {esc} | {action} | F1 - {sort} Sort | F2 - Delete | F3 - {filter}"
+            "{title} | ESC - {esc} | {action} | F1 - {sort} Sort | {delete_key} - Delete | F3 - {filter}"
         );
         if full.chars().count() <= width {
             full
         } else {
             let mut compact = format!(
-                "{title} | ESC {esc} | {short_action} | F1 {sort} | F2 Delete | F3 {short_filter}"
+                "{title} | ESC {esc} | {short_action} | F1 {sort} | {delete_key} Delete | F3 {short_filter}"
             );
             if let Some((end, _)) = compact.char_indices().nth(width) {
                 compact.truncate(end);
@@ -582,22 +605,37 @@ impl<'a> Interface<'a> {
             _ => return false,
         };
 
-        match key.code {
-            KeyCode::Tab | KeyCode::BackTab if self.settings.tab_cycles => {
-                let backwards =
-                    key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
-                self.cycle_selection(backwards);
-                false
-            }
-            KeyCode::Tab => {
-                self.run = false;
-                self.accept_selection();
-                true
-            }
-            _ => match self.settings.key_scheme {
-                KeyScheme::Emacs => self.handle_emacs_keyevent(key),
-                KeyScheme::Vim => self.select_with_vim_key_scheme(key),
-            },
+        let tab_cycles_key =
+            self.settings.tab_cycles && matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
+
+        if tab_cycles_key && self.settings.edit_key == KeyBinding::default_edit() {
+            let backwards =
+                key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+            self.cycle_selection(backwards);
+            return false;
+        }
+
+        if self.settings.edit_key.matches(key) {
+            self.run = false;
+            self.accept_selection();
+            return true;
+        }
+
+        if self.settings.delete_key.matches(key) {
+            self.request_delete();
+            return false;
+        }
+
+        if tab_cycles_key {
+            let backwards =
+                key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+            self.cycle_selection(backwards);
+            return false;
+        }
+
+        match self.settings.key_scheme {
+            KeyScheme::Emacs => self.handle_emacs_keyevent(key),
+            KeyScheme::Vim => self.select_with_vim_key_scheme(key),
         }
     }
 
@@ -760,11 +798,6 @@ impl<'a> Interface<'a> {
             }
 
             KeyEvent {
-                code: KeyCode::F(2),
-                ..
-            } => self.request_delete(),
-
-            KeyEvent {
                 code: KeyCode::F(3),
                 ..
             } => {
@@ -868,10 +901,6 @@ impl<'a> Interface<'a> {
                     self.switch_result_sort();
                     self.refresh_matches(true);
                 }
-                KeyEvent {
-                    code: KeyCode::F(2),
-                    ..
-                } => self.request_delete(),
                 KeyEvent {
                     code: KeyCode::F(3),
                     ..
@@ -988,10 +1017,6 @@ impl<'a> Interface<'a> {
                     self.switch_result_sort();
                     self.refresh_matches(true);
                 }
-                KeyEvent {
-                    code: KeyCode::F(2),
-                    ..
-                } => self.request_delete(),
                 KeyEvent {
                     code: KeyCode::F(3),
                     ..
@@ -1250,5 +1275,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn custom_delete_and_edit_keys_work_in_all_modes() {
+        let history = history();
+        for (key_scheme, insert) in [
+            (KeyScheme::Emacs, false),
+            (KeyScheme::Vim, true),
+            (KeyScheme::Vim, false),
+        ] {
+            let settings = Settings {
+                key_scheme,
+                delete_key: "ctrl-d".parse().unwrap(),
+                edit_key: "f4".parse().unwrap(),
+                ..Settings::default()
+            };
+            let mut ui = Interface::new(&settings, &history);
+            ui.in_vim_insert_mode = insert;
+            ui.matches.push(Command {
+                cmd: "echo hi".into(),
+                ..Command::default()
+            });
+
+            // Default keys no longer trigger delete or edit.
+            assert!(!ui.handle_event(press(KeyCode::F(2))));
+            assert!(ui.menu_mode == MenuMode::Normal);
+            assert!(!ui.handle_event(press(KeyCode::Tab)));
+            assert_eq!(ui.input.command, "");
+
+            // Custom delete key works in every scheme and mode.
+            assert!(!ui.handle_event(Event::Key(KeyEvent::new(
+                KeyCode::Char('d'),
+                KeyModifiers::CONTROL,
+            ))));
+            assert!(ui.menu_mode == MenuMode::ConfirmDelete);
+            ui.confirm(false);
+
+            // Menu reflects custom bindings.
+            let menu = MenuMode::Normal.text(&ui, 120);
+            assert!(menu.contains("F4 - Edit"), "{menu}");
+            assert!(menu.contains("Ctrl-D - Delete"), "{menu}");
+
+            // Custom edit key accepts without running.
+            assert!(ui.handle_event(press(KeyCode::F(4))));
+            assert_eq!(ui.input.command, "echo hi");
+            assert!(!ui.run);
+        }
+    }
+
+    #[test]
+    fn custom_edit_key_works_alongside_tab_cycles() {
+        let history = history();
+        let settings = Settings {
+            tab_cycles: true,
+            edit_key: "alt-e".parse().unwrap(),
+            ..Settings::default()
+        };
+        let mut ui = Interface::new(&settings, &history);
+        ui.matches = ["first", "second"]
+            .map(|cmd| Command {
+                cmd: cmd.into(),
+                ..Command::default()
+            })
+            .into();
+
+        assert!(!ui.handle_event(press(KeyCode::Tab)));
+        assert_eq!(ui.selection, 1);
+
+        let menu = MenuMode::Normal.text(&ui, 120);
+        assert!(menu.contains("Alt-E - Edit | TAB - Next"), "{menu}");
+
+        assert!(ui.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('e'),
+            KeyModifiers::ALT,
+        ))));
+        assert_eq!(ui.input.command, "second");
+        assert!(!ui.run);
     }
 }

@@ -4,6 +4,7 @@ use crate::time::parse_timestamp;
 use clap::Parser;
 use config::Source;
 use config::Value;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::style::Color;
 use directories_next::{ProjectDirs, UserDirs};
 use regex::Regex;
@@ -118,6 +119,179 @@ pub struct LightModeColors {
     pub results_selection_hl: Color,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub code: KeyCode,
+    pub modifiers: KeyModifiers,
+}
+
+impl KeyBinding {
+    #[must_use]
+    pub const fn default_delete() -> Self {
+        Self {
+            code: KeyCode::F(2),
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[must_use]
+    pub const fn default_edit() -> Self {
+        Self {
+            code: KeyCode::Tab,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[must_use]
+    pub fn matches(&self, event: KeyEvent) -> bool {
+        match (self.code, event.code) {
+            (KeyCode::BackTab, KeyCode::BackTab) => {
+                (self.modifiers - KeyModifiers::SHIFT) == (event.modifiers - KeyModifiers::SHIFT)
+            }
+            (KeyCode::BackTab, KeyCode::Tab) => {
+                event.modifiers == (self.modifiers | KeyModifiers::SHIFT)
+            }
+            (KeyCode::Char(expected), KeyCode::Char(actual))
+                if self.modifiers == event.modifiers =>
+            {
+                if self
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+                {
+                    expected.eq_ignore_ascii_case(&actual)
+                } else {
+                    expected == actual
+                }
+            }
+            _ => self.code == event.code && self.modifiers == event.modifiers,
+        }
+    }
+}
+
+impl FromStr for KeyBinding {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err(String::from("key binding cannot be empty"));
+        }
+
+        let mut modifiers = KeyModifiers::NONE;
+        let mut rest = trimmed;
+        while let Some((prefix, tail)) = split_modifier(rest) {
+            match prefix.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => modifiers |= KeyModifiers::CONTROL,
+                "alt" | "meta" => modifiers |= KeyModifiers::ALT,
+                "shift" => modifiers |= KeyModifiers::SHIFT,
+                _ => return Err(format!("unknown modifier '{prefix}'")),
+            }
+            rest = tail;
+        }
+
+        let lower = rest.to_ascii_lowercase();
+        let code = match lower.as_str() {
+            "tab" if modifiers.contains(KeyModifiers::SHIFT) => {
+                modifiers -= KeyModifiers::SHIFT;
+                KeyCode::BackTab
+            }
+            "tab" => KeyCode::Tab,
+            "backtab" => {
+                modifiers -= KeyModifiers::SHIFT;
+                KeyCode::BackTab
+            }
+            "enter" | "return" => KeyCode::Enter,
+            "esc" | "escape" => KeyCode::Esc,
+            "backspace" | "bs" => KeyCode::Backspace,
+            "delete" | "del" => KeyCode::Delete,
+            "insert" | "ins" => KeyCode::Insert,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
+            "pageup" | "pgup" => KeyCode::PageUp,
+            "pagedown" | "pgdn" => KeyCode::PageDown,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            "space" => KeyCode::Char(' '),
+            s if s.starts_with('f') && s.len() > 1 => {
+                let num = s[1..]
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|&n| (1..=24).contains(&n))
+                    .ok_or_else(|| format!("invalid function key '{rest}'"))?;
+                KeyCode::F(num)
+            }
+            _ => {
+                let mut chars = rest.chars();
+                let ch = chars
+                    .next()
+                    .ok_or_else(|| String::from("missing key after modifier"))?;
+                if chars.next().is_some() {
+                    return Err(format!("unknown key '{rest}'"));
+                }
+                if modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                    KeyCode::Char(ch.to_ascii_lowercase())
+                } else {
+                    KeyCode::Char(ch)
+                }
+            }
+        };
+
+        Ok(KeyBinding { code, modifiers })
+    }
+}
+
+impl std::fmt::Display for KeyBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.modifiers.contains(KeyModifiers::CONTROL) {
+            f.write_str("Ctrl-")?;
+        }
+        if self.modifiers.contains(KeyModifiers::ALT) {
+            f.write_str("Alt-")?;
+        }
+        if self.modifiers.contains(KeyModifiers::SHIFT) {
+            f.write_str("Shift-")?;
+        }
+        match self.code {
+            KeyCode::Tab => f.write_str("TAB"),
+            KeyCode::BackTab => f.write_str("Shift-TAB"),
+            KeyCode::Enter => f.write_str("Enter"),
+            KeyCode::Esc => f.write_str("ESC"),
+            KeyCode::Backspace => f.write_str("Backspace"),
+            KeyCode::Delete => f.write_str("Del"),
+            KeyCode::Insert => f.write_str("Ins"),
+            KeyCode::Home => f.write_str("Home"),
+            KeyCode::End => f.write_str("End"),
+            KeyCode::PageUp => f.write_str("PgUp"),
+            KeyCode::PageDown => f.write_str("PgDn"),
+            KeyCode::Up => f.write_str("Up"),
+            KeyCode::Down => f.write_str("Down"),
+            KeyCode::Left => f.write_str("Left"),
+            KeyCode::Right => f.write_str("Right"),
+            KeyCode::F(n) => write!(f, "F{n}"),
+            KeyCode::Char(' ') => f.write_str("Space"),
+            KeyCode::Char(c)
+                if self
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                write!(f, "{}", c.to_ascii_uppercase())
+            }
+            KeyCode::Char(c) => write!(f, "{c}"),
+            other => write!(f, "{other:?}"),
+        }
+    }
+}
+
+fn split_modifier(s: &str) -> Option<(&str, &str)> {
+    let idx = s.find(['-', '+'])?;
+    if idx == 0 || idx + 1 >= s.len() {
+        return None;
+    }
+    Some((&s[..idx], &s[idx + 1..]))
+}
+
 #[derive(Debug)]
 pub struct Settings {
     pub mode: Mode,
@@ -141,6 +315,8 @@ pub struct Settings {
     pub skip_environment_check: bool,
     pub init_mode: InitMode,
     pub delete_without_confirm: bool,
+    pub delete_key: KeyBinding,
+    pub edit_key: KeyBinding,
     pub interface_view: InterfaceView,
     pub result_sort: ResultSort,
     pub result_filter: ResultFilter,
@@ -185,6 +361,8 @@ impl Default for Settings {
             skip_environment_check: false,
             init_mode: InitMode::Bash,
             delete_without_confirm: false,
+            delete_key: KeyBinding::default_delete(),
+            edit_key: KeyBinding::default_edit(),
             interface_view: InterfaceView::Top,
             result_sort: ResultSort::Rank,
             result_filter: ResultFilter::Global,
@@ -499,6 +677,9 @@ impl Settings {
 
         settings.disable_run_command = is_env_var_truthy("MCFLY_DISABLE_RUN_COMMAND");
         settings.tab_cycles = is_env_var_truthy("MCFLY_TAB_CYCLES");
+        settings.delete_key =
+            parse_key_binding_env("MCFLY_DELETE_KEY", KeyBinding::default_delete());
+        settings.edit_key = parse_key_binding_env("MCFLY_EDIT_KEY", KeyBinding::default_edit());
 
         settings.key_scheme = match env::var("MCFLY_KEY_SCHEME").as_ref().map(String::as_ref) {
             Ok("vim") => KeyScheme::Vim,
@@ -737,6 +918,19 @@ pub fn pwd() -> String {
         .to_string()
 }
 
+fn parse_key_binding_env(name: &str, default: KeyBinding) -> KeyBinding {
+    match env::var(name) {
+        Ok(val) if !val.trim().is_empty() => match KeyBinding::from_str(&val) {
+            Ok(binding) => binding,
+            Err(err) => {
+                eprintln!("McFly error: {name} is not a valid key binding ({val}: {err})");
+                default
+            }
+        },
+        _ => default,
+    }
+}
+
 fn is_env_var_truthy(name: &str) -> bool {
     match env::var(name) {
         Ok(val) => {
@@ -757,5 +951,128 @@ impl TimeRange {
     #[must_use]
     pub fn is_full(&self) -> bool {
         self.since.is_none() && self.before.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_key_bindings_and_formats_display() {
+        let cases = [
+            ("F2", KeyCode::F(2), KeyModifiers::NONE, "F2"),
+            ("f12", KeyCode::F(12), KeyModifiers::NONE, "F12"),
+            ("tab", KeyCode::Tab, KeyModifiers::NONE, "TAB"),
+            (
+                "shift-tab",
+                KeyCode::BackTab,
+                KeyModifiers::NONE,
+                "Shift-TAB",
+            ),
+            (
+                "shift-backtab",
+                KeyCode::BackTab,
+                KeyModifiers::NONE,
+                "Shift-TAB",
+            ),
+            (
+                "ctrl-d",
+                KeyCode::Char('d'),
+                KeyModifiers::CONTROL,
+                "Ctrl-D",
+            ),
+            (
+                "CTRL+D",
+                KeyCode::Char('d'),
+                KeyModifiers::CONTROL,
+                "Ctrl-D",
+            ),
+            ("alt-x", KeyCode::Char('x'), KeyModifiers::ALT, "Alt-X"),
+            ("meta-e", KeyCode::Char('e'), KeyModifiers::ALT, "Alt-E"),
+            (
+                "ctrl-shift-f2",
+                KeyCode::F(2),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                "Ctrl-Shift-F2",
+            ),
+            (
+                "ctrl-+",
+                KeyCode::Char('+'),
+                KeyModifiers::CONTROL,
+                "Ctrl-+",
+            ),
+            (
+                "ctrl++",
+                KeyCode::Char('+'),
+                KeyModifiers::CONTROL,
+                "Ctrl-+",
+            ),
+            (
+                "ctrl--",
+                KeyCode::Char('-'),
+                KeyModifiers::CONTROL,
+                "Ctrl--",
+            ),
+            ("-", KeyCode::Char('-'), KeyModifiers::NONE, "-"),
+            ("+", KeyCode::Char('+'), KeyModifiers::NONE, "+"),
+            (
+                "  ctrl-space ",
+                KeyCode::Char(' '),
+                KeyModifiers::CONTROL,
+                "Ctrl-Space",
+            ),
+            ("del", KeyCode::Delete, KeyModifiers::NONE, "Del"),
+            ("pgup", KeyCode::PageUp, KeyModifiers::NONE, "PgUp"),
+            ("D", KeyCode::Char('D'), KeyModifiers::NONE, "D"),
+        ];
+
+        for (input, code, modifiers, display) in cases {
+            let parsed = KeyBinding::from_str(input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert_eq!(parsed, KeyBinding { code, modifiers }, "{input}");
+            assert_eq!(parsed.to_string(), display, "{input}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_key_bindings() {
+        for input in [
+            "", "   ", "f0", "f25", "fx", "ctrl-", "foo-d", "unknown", "ctrl-a-b",
+        ] {
+            assert!(
+                KeyBinding::from_str(input).is_err(),
+                "expected error for '{input}'"
+            );
+        }
+    }
+
+    #[test]
+    fn matches_key_events() {
+        let ctrl_d = KeyBinding::from_str("ctrl-d").unwrap();
+        assert!(ctrl_d.matches(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)));
+        assert!(ctrl_d.matches(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::CONTROL)));
+        assert!(!ctrl_d.matches(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)));
+        assert!(!ctrl_d.matches(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT)));
+
+        let shift_tab = KeyBinding::from_str("shift-tab").unwrap();
+        assert!(shift_tab.matches(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)));
+        assert!(shift_tab.matches(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE)));
+        assert!(shift_tab.matches(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT)));
+        assert!(!shift_tab.matches(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+
+        let ctrl_shift_tab = KeyBinding::from_str("ctrl-shift-tab").unwrap();
+        assert!(ctrl_shift_tab.matches(KeyEvent::new(
+            KeyCode::BackTab,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        )));
+        assert!(ctrl_shift_tab.matches(KeyEvent::new(
+            KeyCode::Tab,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        )));
+        assert!(!ctrl_shift_tab.matches(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)));
+
+        let upper_d = KeyBinding::from_str("D").unwrap();
+        assert!(upper_d.matches(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::NONE)));
+        assert!(!upper_d.matches(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)));
     }
 }
