@@ -201,3 +201,137 @@ fn move_only_updates_the_renamed_directory() {
         );
     }
 }
+
+#[test]
+fn add_records_symlinked_and_real_paths_the_same() {
+    let root = env::temp_dir().join(format!("mcfly-symlink-{:016x}", rand::random::<u64>()));
+    fs::create_dir(&root).unwrap();
+    let root = TestDirectory(root);
+    let real = root.0.join("real");
+    let dir = real.join("dir");
+    let old_dir = real.join("old");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&old_dir).unwrap();
+    let link = root.0.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let data_dir = root.0.join(".mcfly");
+    fs::create_dir(&data_dir).unwrap();
+    let history = root.0.join("bash_history");
+    fs::write(&history, "").unwrap();
+
+    let add = |pwd: PathBuf, old_pwd: PathBuf, command: &str| {
+        let output = mcfly_command()
+            .current_dir(&dir)
+            .env("HOME", &root.0)
+            .env("PWD", &pwd)
+            .env("HISTFILE", &history)
+            .env("MCFLY_HISTORY", &history)
+            .env("MCFLY_SESSION_ID", "test")
+            .args(["add", "--exit", "0", "-o"])
+            .arg(&old_pwd)
+            .arg(command)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    add(link.join("dir"), link.join("old"), "echo via link");
+    add(dir.clone(), old_dir.clone(), "echo via real");
+
+    let expected_dir = fs::canonicalize(&dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let expected_old_dir = fs::canonicalize(&old_dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_ne!(
+        expected_dir,
+        link.join("dir").to_string_lossy().into_owned()
+    );
+    let db = Connection::open(data_dir.join("history.db")).unwrap();
+    for command in ["echo via link", "echo via real"] {
+        let recorded: (String, String) = db
+            .query_row(
+                "SELECT dir, old_dir FROM commands WHERE cmd = ?1",
+                [command],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(recorded, (expected_dir.clone(), expected_old_dir.clone()));
+    }
+
+    let output = mcfly_command()
+        .current_dir(&dir)
+        .env("HOME", &root.0)
+        .env("PWD", link.join("dir"))
+        .env("HISTFILE", &history)
+        .env("MCFLY_HISTORY", &history)
+        .env("MCFLY_SESSION_ID", "test")
+        .args(["stats", "--dirs", "1", "--only-dir"])
+        .arg(link.join("dir"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("contains 2 items total and 2 in"),
+        "stats should count commands recorded through both paths:\n{stdout}"
+    );
+}
+
+#[test]
+fn cd_records_the_canonical_old_directory() {
+    let root = env::temp_dir().join(format!("mcfly-cd-symlink-{:016x}", rand::random::<u64>()));
+    fs::create_dir(&root).unwrap();
+    let root = TestDirectory(root);
+    let real = root.0.join("real");
+    let old_dir = real.join("old");
+    fs::create_dir_all(&old_dir).unwrap();
+    let link = root.0.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let data_dir = root.0.join(".mcfly");
+    fs::create_dir(&data_dir).unwrap();
+    let history = root.0.join("bash_history");
+    fs::write(&history, "").unwrap();
+
+    let output = mcfly_command()
+        .current_dir(&old_dir)
+        .env("HOME", &root.0)
+        .env("PWD", link.join("old"))
+        .env("HISTFILE", &history)
+        .env("MCFLY_HISTORY", &history)
+        .env("MCFLY_SESSION_ID", "test")
+        .args(["add", "--exit", "0", "--old-dir"])
+        .arg(link.join("old"))
+        .args(["cd", "/somewhere"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let expected = fs::canonicalize(&old_dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let db = Connection::open(data_dir.join("history.db")).unwrap();
+    let recorded: String = db
+        .query_row(
+            "SELECT dir FROM commands WHERE cmd = 'cd /somewhere'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded, expected);
+}
