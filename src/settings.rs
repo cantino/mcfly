@@ -352,9 +352,11 @@ impl Settings {
 
                 settings.exit_code = exit;
 
-                settings.dir = directory.unwrap_or_else(pwd);
+                settings.dir = canonicalize_dir(&directory.unwrap_or_else(pwd));
 
-                settings.old_dir = old_directory.or_else(|| env::var("OLDPWD").ok());
+                settings.old_dir = old_directory
+                    .or_else(|| env::var("OLDPWD").ok())
+                    .map(|dir| canonicalize_dir(&dir));
 
                 if !command.is_empty() {
                     settings.command = command.join(" ");
@@ -385,7 +387,7 @@ impl Settings {
             } => {
                 settings.mode = Mode::Search;
 
-                settings.dir = directory.unwrap_or_else(pwd);
+                settings.dir = canonicalize_dir(&directory.unwrap_or_else(pwd));
 
                 if let Ok(results) = env::var("MCFLY_RESULTS")
                     && let Ok(results) = u16::from_str(&results)
@@ -489,7 +491,7 @@ impl Settings {
                 settings.stats_cmds = cmds;
                 settings.stats_dirs = dirs;
                 settings.stats_global_commands_to_ignore = global_commands_to_ignore;
-                settings.stats_only_dir = only_dir;
+                settings.stats_only_dir = only_dir.map(|dir| canonicalize_dir(&dir));
             }
         }
 
@@ -715,6 +717,40 @@ impl Settings {
     }
 }
 
+/// Resolve symlinks in a directory path so that a directory and any symlink
+/// pointing to it share the same history entries.
+///
+/// Falls back to the original path when it cannot be resolved, such as a
+/// directory that has been deleted or a `--dir` value that does not exist.
+#[must_use]
+pub fn canonicalize_dir(dir: &str) -> String {
+    std::fs::canonicalize(dir)
+        .map(simplify_canonical_path)
+        .map_or_else(
+            |_| dir.to_string(),
+            |path| path.to_string_lossy().into_owned(),
+        )
+}
+
+// `fs::canonicalize` returns verbatim paths on Windows (`\\?\C:\...`); strip
+// the prefix so recorded directories look like the paths users type.
+#[cfg(windows)]
+fn simplify_canonical_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn simplify_canonical_path(path: PathBuf) -> PathBuf {
+    path
+}
+
 #[cfg(not(windows))]
 #[must_use]
 pub fn pwd() -> String {
@@ -757,5 +793,50 @@ impl TimeRange {
     #[must_use]
     pub fn is_full(&self) -> bool {
         self.since.is_none() && self.before.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::canonicalize_dir;
+
+    #[test]
+    fn canonicalize_dir_keeps_a_missing_path_unchanged() {
+        let missing = "/definitely/not/a/real/mcfly/directory";
+        assert_eq!(canonicalize_dir(missing), missing);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn canonicalize_dir_resolves_a_symlinked_directory() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::path::PathBuf;
+
+        struct TempDirectory(PathBuf);
+
+        impl Drop for TempDirectory {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root =
+            std::env::temp_dir().join(format!("mcfly-settings-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&root).unwrap();
+        let root = TempDirectory(root);
+        let real = root.0.join("real");
+        let nested = real.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let link = root.0.join("link");
+        symlink(&real, &link).unwrap();
+
+        let expected = fs::canonicalize(&nested).unwrap();
+        let expected = expected.to_string_lossy();
+        assert_eq!(
+            canonicalize_dir(&link.join("nested").to_string_lossy()),
+            expected
+        );
+        assert_eq!(canonicalize_dir(&nested.to_string_lossy()), expected);
     }
 }
