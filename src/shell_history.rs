@@ -276,8 +276,12 @@ fn delete_zsh_lines(path: &Path, command: &str) {
         })
         .collect::<Vec<&[u8]>>();
 
-    fs::write(path, lines.join(&b'\n'))
-        .unwrap_or_else(|_| panic!("McFly error: Unable to update {:?}", path));
+    let mut output = lines.join(&b'\n');
+    if !output.is_empty() && !output.ends_with(b"\n") {
+        output.push(b'\n');
+    }
+
+    fs::write(path, output).unwrap_or_else(|_| panic!("McFly error: Unable to update {:?}", path));
 }
 
 pub fn append_history_entry(command: &HistoryCommand, path: &Path, debug: bool) {
@@ -413,5 +417,15 @@ mod tests {
             delete_from_zsh_history(b"echo \xd1\x83\xa3\nls\n", false, "echo \u{443}"),
             b"ls\n"
         );
+    }
+
+    #[test]
+    fn delete_lines_zsh_without_trailing_newline() {
+        assert_eq!(delete_from_zsh_history(b"pwd\nls", false, "ls"), b"pwd\n");
+        assert_eq!(
+            delete_from_zsh_history(b": 1:0;pwd\n: 2:0;ls", true, "ls"),
+            b": 1:0;pwd\n"
+        );
+        assert_eq!(delete_from_zsh_history(b"pwd\nls", false, "pwd"), b"ls\n");
     }
 }
